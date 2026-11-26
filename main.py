@@ -1,36 +1,97 @@
-from fastapi import FastAPI
+import json
+import os
+import unicodedata
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, model_validator
 
-app = FastAPI()
+# ── Modelo ────────────────────────────────────────────────────────────────────
 
-# Permite que el frontend Next.js se comunique con la API
+
+class Partido(BaseModel):
+    partido: str
+    poblacion: int = Field(gt=0)
+    superficie: float = Field(gt=0, description="Superficie en km²")
+    viviendas: int = Field(gt=0, description="Viviendas particulares")
+    mujeres: int = Field(ge=0)
+    varones: int = Field(ge=0)
+    pob2010: int = Field(gt=0, description="Población del Censo 2010")
+
+    @model_validator(mode="after")
+    def _mujeres_mas_varones_igual_poblacion(self):
+        if self.mujeres + self.varones != self.poblacion:
+            raise ValueError(
+                f"{self.partido}: mujeres + varones no coincide con la población total"
+            )
+        return self
+
+
+class Estado(BaseModel):
+    mensaje: str
+
+
+# ── Datos (única fuente de verdad: data/partidos.json) ────────────────────────
+
+DATA_FILE = Path(__file__).parent / "data" / "partidos.json"
+
+
+def cargar_partidos() -> list[Partido]:
+    with DATA_FILE.open(encoding="utf-8") as f:
+        # Si algún dato es inválido, la API falla al iniciar (mejor que servir datos rotos)
+        return [Partido(**item) for item in json.load(f)]
+
+
+PARTIDOS = cargar_partidos()
+
+
+def normalizar(texto: str) -> str:
+    """Minúsculas y sin tildes: 'Vicente López' == 'vicente lopez'."""
+    sin_tildes = unicodedata.normalize("NFD", texto)
+    return "".join(c for c in sin_tildes if unicodedata.category(c) != "Mn").lower().strip()
+
+
+# ── App ───────────────────────────────────────────────────────────────────────
+
+app = FastAPI(
+    title="Mi Barrio Stats API",
+    description="Datos sociodemográficos del Censo 2022 (INDEC) para partidos del GBA Norte.",
+    version="1.1.0",
+)
+
+# Orígenes permitidos. En Render se pueden ampliar con la variable de entorno
+# ALLOWED_ORIGINS (lista separada por comas).
+ORIGENES = [
+    "http://localhost:3000",
+    "https://mi-barrio-stats.vercel.app",
+]
+ORIGENES += [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
-    allow_methods=["*"],
+    allow_origins=ORIGENES,
+    # Previews de Vercel (mi-barrio-stats-git-rama-usuario.vercel.app)
+    allow_origin_regex=r"https://mi-barrio-stats-[a-z0-9-]+\.vercel\.app",
+    allow_methods=["GET"],
     allow_headers=["*"],
 )
 
-partidos = [
-    { "partido": "Tigre",         "poblacion": 446949, "superficie": 304.4, "viviendas": 152750, "pob2010": 376381 },
-    { "partido": "San Fernando",  "poblacion": 171616, "superficie": 877.1, "viviendas": 58900,  "pob2010": 163470 },
-    { "partido": "San Isidro",    "poblacion": 297282, "superficie": 51.4,  "viviendas": 110000, "pob2010": 291505 },
-    { "partido": "Pilar",         "poblacion": 394754, "superficie": 383.0, "viviendas": 130000, "pob2010": 299077 },
-    { "partido": "Escobar",       "poblacion": 256200, "superficie": 332.0, "viviendas": 86000,  "pob2010": 213619 },
-    { "partido": "Vicente López", "poblacion": 282281, "superficie": 33.8,  "viviendas": 116000, "pob2010": 269420 },
-]
 
-@app.get("/")
+@app.get("/", response_model=Estado)
 def root():
-    return { "mensaje": "Mi Barrio Stats API funcionando" }
+    return {"mensaje": "Mi Barrio Stats API funcionando"}
 
-@app.get("/partidos")
+
+@app.get("/partidos", response_model=list[Partido])
 def get_partidos():
-    return partidos
+    return PARTIDOS
 
-@app.get("/partidos/{nombre}")
+
+@app.get("/partidos/{nombre}", response_model=Partido)
 def get_partido(nombre: str):
-    resultado = [p for p in partidos if p["partido"].lower() == nombre.lower()]
-    if not resultado:
-        return { "error": "Partido no encontrado" }
-    return resultado[0]
+    buscado = normalizar(nombre)
+    for p in PARTIDOS:
+        if normalizar(p.partido) == buscado:
+            return p
+    raise HTTPException(status_code=404, detail="Partido no encontrado")
