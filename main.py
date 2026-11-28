@@ -21,16 +21,11 @@ class Partido(BaseModel):
 
     @model_validator(mode="after")
     def _mujeres_mas_varones_igual_poblacion(self):
-        # El INDEC publica "sexo registrado al nacer" en una tabla distinta de
-        # "población total", así que puede haber una pequeña diferencia (a lo
-        # sumo unas pocas decenas de personas) entre ambas fuentes.
-        diferencia = abs(self.mujeres + self.varones - self.poblacion)
-        if diferencia > 100:
+        if self.mujeres + self.varones != self.poblacion:
             raise ValueError(
-                f"{self.partido}: mujeres + varones difiere de la población total en {diferencia}"
+                f"{self.partido}: mujeres + varones no coincide con la población total"
             )
         return self
-
 
 class Estado(BaseModel):
     mensaje: str
